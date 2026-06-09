@@ -621,32 +621,13 @@ async function sendCommand(state: ServerState, command: string, args: string[], 
 // silently drop --proxy / --headed.
 let _globalFlags: GlobalFlags | null = null;
 
-// ─── Ngrok Detection ───────────────────────────────────────────
+// ─── Remote tunneling ────────────────────────────────────────────
+//
+// This fork removes ngrok. Remote browser tunneling is
+// disabled; pair-agent works on localhost or via Tailscale/SSH forwarding.
 
-/** Check if ngrok is installed and authenticated (native config or gstack env). */
+/** Remote ngrok tunnels are disabled in this fork. */
 function isNgrokAvailable(): boolean {
-  // Check gstack's own ngrok env
-  const ngrokEnvPath = path.join(process.env.HOME || '/tmp', '.gstack', 'ngrok.env');
-  if (fs.existsSync(ngrokEnvPath)) return true;
-
-  // Check NGROK_AUTHTOKEN env var
-  if (process.env.NGROK_AUTHTOKEN) return true;
-
-  // Check ngrok's native config (macOS + Linux)
-  const ngrokConfigs = [
-    path.join(process.env.HOME || '/tmp', 'Library', 'Application Support', 'ngrok', 'ngrok.yml'),
-    path.join(process.env.HOME || '/tmp', '.config', 'ngrok', 'ngrok.yml'),
-    path.join(process.env.HOME || '/tmp', '.ngrok2', 'ngrok.yml'),
-  ];
-  for (const conf of ngrokConfigs) {
-    try {
-      const content = fs.readFileSync(conf, 'utf-8');
-      if (content.includes('authtoken:')) return true;
-    } catch (err: any) {
-      if (err?.code !== 'ENOENT') throw err;
-    }
-  }
-
   return false;
 }
 
@@ -924,9 +905,9 @@ async function handlePairAgent(state: ServerState, args: string[]): Promise<void
         serverUrl = pairData.server_url;
       }
     } else {
-      console.warn('[browse] No tunnel active and ngrok is not installed/configured.');
+      console.warn('[browse] Remote tunneling is disabled in this gstack fork (ngrok removed).');
       console.warn('[browse] Instructions will use localhost (same-machine only).');
-      console.warn('[browse] For remote agents: install ngrok (https://ngrok.com) and run `ngrok config add-authtoken <TOKEN>`\n');
+      console.warn('[browse] For remote agents: expose the browse port via Tailscale or SSH port forwarding.\n');
       serverUrl = pairData.server_url;
     }
   } else {

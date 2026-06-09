@@ -16,13 +16,9 @@ describe('build: server-node.mjs', () => {
     expect(() => execSync(`node --check ${SERVER_NODE}`, { stdio: 'pipe' })).not.toThrow();
   });
 
-  test('does not inline @ngrok/ngrok (must be external)', () => {
+  test('does not bundle ngrok native bindings', () => {
     if (!fs.existsSync(SERVER_NODE)) return;
     const bundle = fs.readFileSync(SERVER_NODE, 'utf-8');
-    // Dynamic imports of externalized packages show up as string literals in the bundle,
-    // not as inlined module code. The heuristic: ngrok's native binding loader would
-    // reference its own internals. If any ngrok internal identifier appears, the module
-    // got inlined despite the --external flag.
     expect(bundle).not.toMatch(/ngrok_napi|ngrokNapi|@ngrok\/ngrok-darwin|@ngrok\/ngrok-linux|@ngrok\/ngrok-win32/);
   });
 });

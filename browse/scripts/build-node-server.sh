@@ -25,8 +25,7 @@ bun build "$SRC_DIR/server.ts" \
   --external playwright \
   --external playwright-core \
   --external diff \
-  --external "bun:sqlite" \
-  --external "@ngrok/ngrok"
+  --external "bun:sqlite"
 
 # Step 2: Post-process
 # Replace import.meta.dir with a resolvable reference

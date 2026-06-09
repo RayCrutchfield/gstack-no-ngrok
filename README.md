@@ -1,4 +1,6 @@
-# gstack
+# gstack (no-ngrok fork)
+
+> **This fork removes ngrok.** Remote browser tunneling is disabled; local use and Tailscale/SSH forwarding still work. See [FORK-NO-NGROK.md](FORK-NO-NGROK.md).
 
 > "I don't think I've typed like a line of code probably since December, basically, which is an extremely large change." — [Andrej Karpathy](https://fortune.com/2026/03/21/andrej-karpathy-openai-cofounder-ai-agents-coding-state-of-psychosis-openclaw/), No Priors podcast, March 2026
 

@@ -252,29 +252,21 @@ describe('pair-agent CLI behavior', () => {
     expect(pairBlock).toContain('const browseBin = process.execPath');
   });
 
-  it('isNgrokAvailable checks gstack env, NGROK_AUTHTOKEN, and native config', () => {
+  it('isNgrokAvailable is disabled in this fork', () => {
     const ngrokBlock = CLI_SRC.slice(
       CLI_SRC.indexOf('function isNgrokAvailable'),
       CLI_SRC.indexOf('// ─── Pair-Agent DX')
     );
-    // Three sources checked (paths are in path.join() calls, check the string literals)
-    expect(ngrokBlock).toContain("'ngrok.env'");
-    expect(ngrokBlock).toContain('NGROK_AUTHTOKEN');
-    expect(ngrokBlock).toContain("'ngrok.yml'");
-    // Checks macOS, Linux XDG, and legacy paths
-    expect(ngrokBlock).toContain("'Application Support'");
-    expect(ngrokBlock).toContain("'.config'");
-    expect(ngrokBlock).toContain("'.ngrok2'");
+    expect(ngrokBlock).toContain('return false');
+    expect(ngrokBlock).toContain('ngrok removed');
   });
 
-  it('calls POST /tunnel/start when ngrok is available (not restart)', () => {
+  it('does not auto-start ngrok tunnels for remote pair-agent', () => {
     const handleBlock = CLI_SRC.slice(
       CLI_SRC.indexOf('async function handlePairAgent'),
       CLI_SRC.indexOf('function main()')
     );
-    expect(handleBlock).toContain('/tunnel/start');
-    // Must NOT contain server restart logic
-    expect(handleBlock).not.toContain('Bun.spawn([\'bun\', \'run\'');
+    expect(handleBlock).not.toContain('ngrok detected. Starting tunnel');
     expect(handleBlock).not.toContain('BROWSE_TUNNEL');
   });
 });

@@ -111,18 +111,17 @@ describe('Server auth security', () => {
     expect(tunnelBlock).toContain('Root token required');
   });
 
-  // Test 8b: /tunnel/start checks ngrok native config paths
-  test('/tunnel/start reads ngrok native config files', () => {
+  // Test 8b: /tunnel/start is disabled in the no-ngrok fork
+  test('/tunnel/start returns disabled response', () => {
     const tunnelBlock = sliceBetween(SERVER_SRC, "/tunnel/start", "Refs endpoint");
-    expect(tunnelBlock).toContain("'ngrok.yml'");
-    expect(tunnelBlock).toContain('authtoken');
+    expect(tunnelBlock).toContain('REMOTE_TUNNELS_DISABLED');
+    expect(tunnelBlock).toContain('status: 501');
   });
 
-  // Test 8c: /tunnel/start returns already_active if tunnel is running
-  test('/tunnel/start returns already_active when tunnel exists', () => {
+  // Test 8c: /tunnel/start no longer caches active ngrok tunnels
+  test('/tunnel/start does not report already_active tunnels', () => {
     const tunnelBlock = sliceBetween(SERVER_SRC, "/tunnel/start", "Refs endpoint");
-    expect(tunnelBlock).toContain('already_active');
-    expect(tunnelBlock).toContain('tunnelActive');
+    expect(tunnelBlock).not.toContain('already_active');
   });
 
   // Test 9: /pair requires root token
@@ -228,15 +227,11 @@ describe('Server auth security', () => {
     expect(pairBlock).not.toContain('tunnel_url: tunnelActive ? tunnelUrl');
   });
 
-  // Test 11c: /tunnel/start probes cached tunnel before returning already_active
-  test('/tunnel/start verifies cached tunnel is alive before returning already_active', () => {
+  // Test 11c: /tunnel/start is disabled in the no-ngrok fork
+  test('/tunnel/start returns disabled instead of probing cached tunnels', () => {
     const tunnelBlock = sliceBetween(SERVER_SRC, "url.pathname === '/tunnel/start'", "url.pathname === '/refs'");
-    // Must probe before returning cached URL
-    expect(tunnelBlock).toContain('Cached tunnel is dead');
-    // Must tear down tunnel state on stale detection (via closeTunnel helper)
-    expect(tunnelBlock).toContain('closeTunnel()');
-    // Must fall through to restart when dead
-    expect(tunnelBlock).toContain('restarting');
+    expect(tunnelBlock).toContain('REMOTE_TUNNELS_DISABLED');
+    expect(tunnelBlock).not.toContain('already_active');
   });
 
   // Test 11d: CLI verifies tunnel_url from server before printing instruction block

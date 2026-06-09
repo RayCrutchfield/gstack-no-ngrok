@@ -163,7 +163,6 @@ let LOCAL_LISTEN_PORT: number = 0;
 // socket, not because of any per-request check.
 let tunnelActive = false;
 let tunnelUrl: string | null = null;
-let tunnelListener: any = null;           // ngrok listener handle
 let tunnelServer: ReturnType<typeof Bun.serve> | null = null; // tunnel HTTP listener
 
 /** Which HTTP listener accepted this request. */
@@ -337,49 +336,17 @@ export function canDispatchOverTunnel(command: string | undefined | null): boole
   return TUNNEL_COMMANDS.has(cmd);
 }
 
-/**
- * Read ngrok authtoken from env var, ~/.gstack/ngrok.env, or ngrok's native
- * config files.  Returns null if nothing found.  Shared between the
- * /tunnel/start handler and the BROWSE_TUNNEL=1 auto-start flow.
- */
-function resolveNgrokAuthtoken(): string | null {
-  let authtoken = process.env.NGROK_AUTHTOKEN;
-  if (authtoken) return authtoken;
-
-  const home = process.env.HOME || '';
-  const ngrokEnvPath = path.join(home, '.gstack', 'ngrok.env');
-  if (fs.existsSync(ngrokEnvPath)) {
-    try {
-      const envContent = fs.readFileSync(ngrokEnvPath, 'utf-8');
-      const match = envContent.match(/^NGROK_AUTHTOKEN=(.+)$/m);
-      if (match) return match[1].trim();
-    } catch {}
-  }
-
-  const ngrokConfigs = [
-    path.join(home, 'Library', 'Application Support', 'ngrok', 'ngrok.yml'),
-    path.join(home, '.config', 'ngrok', 'ngrok.yml'),
-    path.join(home, '.ngrok2', 'ngrok.yml'),
-  ];
-  for (const conf of ngrokConfigs) {
-    try {
-      const content = fs.readFileSync(conf, 'utf-8');
-      const match = content.match(/authtoken:\s*(.+)/);
-      if (match) return match[1].trim();
-    } catch {}
-  }
-  return null;
-}
+/** Remote ngrok tunnels are disabled in this fork. */
+const REMOTE_TUNNELS_DISABLED = true;
+const REMOTE_TUNNEL_DISABLED_MESSAGE =
+  'Remote browser tunneling is disabled in this gstack fork (ngrok removed). Use local access or expose the browse port via Tailscale/SSH port forwarding.';
 
 /**
- * Tear down the tunnel: close the ngrok listener and stop the tunnel-surface
- * Bun.serve listener.  Safe to call with nothing running.  Always clears
- * tunnel state regardless of individual close failures.
+ * Tear down the tunnel: stop the tunnel-surface Bun.serve listener.
+ * Safe to call with nothing running. Always clears tunnel state.
  */
 async function closeTunnel(): Promise<void> {
-  try { if (tunnelListener) await tunnelListener.close(); } catch {}
   try { if (tunnelServer) tunnelServer.stop(true); } catch {}
-  tunnelListener = null;
   tunnelServer = null;
   tunnelUrl = null;
   tunnelActive = false;
@@ -2271,104 +2238,18 @@ export function buildFetchHandler(cfg: ServerConfig): ServerHandle {
         }
       }
 
-      // ─── /tunnel/start — start ngrok tunnel on demand (root-only) ──
-      //
-      // Dual-listener model: binds a SECOND Bun.serve listener on an
-      // ephemeral 127.0.0.1 port dedicated to tunnel traffic, then points
-      // ngrok.forward() at THAT port.  The existing local listener (which
-      // serves /health+token, /cookie-picker, /inspector/*, welcome, etc.)
-      // is never exposed to ngrok.
-      //
-      // Hard fail if the tunnel listener bind fails — NEVER fall back to
-      // the local port, which would silently defeat the whole security
-      // property.
+      // ─── /tunnel/start — remote tunneling disabled in this fork ──
       if (url.pathname === '/tunnel/start' && req.method === 'POST') {
         if (!isRootRequest(req)) {
           return new Response(JSON.stringify({ error: 'Root token required' }), {
             status: 403, headers: { 'Content-Type': 'application/json' },
           });
         }
-        if (tunnelActive && tunnelUrl && tunnelServer) {
-          // Verify tunnel is still alive before returning cached URL.
-          // Probe GET /connect (the only unauth-reachable path on the tunnel
-          // surface); /health is NOT tunnel-reachable under dual-listener.
-          try {
-            const probe = await fetch(`${tunnelUrl}/connect`, {
-              method: 'GET',
-              headers: { 'ngrok-skip-browser-warning': 'true' },
-              signal: AbortSignal.timeout(5000),
-            });
-            if (probe.ok) {
-              return new Response(JSON.stringify({ url: tunnelUrl, already_active: true }), {
-                status: 200, headers: { 'Content-Type': 'application/json' },
-              });
-            }
-          } catch {}
-          // Tunnel is dead — tear down cleanly before restarting
-          console.warn('[browse] Cached tunnel is dead, restarting...');
-          await closeTunnel();
-        }
-
-        // 1) Resolve ngrok authtoken from env / .gstack / native config
-        const authtoken = resolveNgrokAuthtoken();
-        if (!authtoken) {
+        if (REMOTE_TUNNELS_DISABLED) {
           return new Response(JSON.stringify({
-            error: 'No ngrok authtoken found',
-            hint: 'Run: ngrok config add-authtoken YOUR_TOKEN',
-          }), { status: 400, headers: { 'Content-Type': 'application/json' } });
-        }
-
-        // 2) Bind the tunnel listener on an ephemeral port.  HARD FAIL if
-        //    this errors — never fall back to the local port.
-        let boundTunnel: ReturnType<typeof Bun.serve>;
-        try {
-          boundTunnel = Bun.serve({
-            port: 0,
-            hostname: '127.0.0.1',
-            fetch: makeFetchHandler('tunnel'),
-          });
-        } catch (err: any) {
-          return new Response(JSON.stringify({
-            error: `Failed to bind tunnel listener: ${err.message}`,
-          }), { status: 500, headers: { 'Content-Type': 'application/json' } });
-        }
-        const tunnelPort = boundTunnel.port;
-
-        // 3) Point ngrok at the TUNNEL port (not the local port).  If this
-        //    fails, tear the listener back down so we don't leak sockets.
-        try {
-          const ngrok = await import('@ngrok/ngrok');
-          const domain = process.env.NGROK_DOMAIN;
-          const forwardOpts: any = { addr: tunnelPort, authtoken };
-          if (domain) forwardOpts.domain = domain;
-
-          tunnelListener = await ngrok.forward(forwardOpts);
-          tunnelUrl = tunnelListener.url();
-          tunnelServer = boundTunnel;
-          tunnelActive = true;
-          console.log(`[browse] Tunnel listener bound on 127.0.0.1:${tunnelPort}, ngrok → ${tunnelUrl}`);
-
-          // Update state file
-          const stateContent = JSON.parse(fs.readFileSync(config.stateFile, 'utf-8'));
-          stateContent.tunnel = { url: tunnelUrl, domain: domain || null, startedAt: new Date().toISOString() };
-          const tmpState = tmpStatePath();
-          fs.writeFileSync(tmpState, JSON.stringify(stateContent, null, 2), { mode: 0o600 });
-          fs.renameSync(tmpState, config.stateFile);
-
-          return new Response(JSON.stringify({ url: tunnelUrl }), {
-            status: 200, headers: { 'Content-Type': 'application/json' },
-          });
-        } catch (err: any) {
-          // Clean up BOTH ngrok and the Bun listener on failure.  If
-          // ngrok.forward() succeeded but tunnelListener.url() or the
-          // state-file write threw, we'd otherwise leak an active ngrok
-          // session on the user's account.
-          try { if (tunnelListener) await tunnelListener.close(); } catch {}
-          try { boundTunnel.stop(true); } catch {}
-          tunnelListener = null;
-          return new Response(JSON.stringify({
-            error: `Failed to open ngrok tunnel: ${err.message}`,
-          }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+            error: REMOTE_TUNNEL_DISABLED_MESSAGE,
+            hint: 'Use Tailscale or SSH port forwarding to expose the browse port to remote agents.',
+          }), { status: 501, headers: { 'Content-Type': 'application/json' } });
         }
       }
 
@@ -3029,51 +2910,9 @@ export async function start() {
   // directly via terminal-agent.ts.
 
   // ─── Tunnel startup (optional) ────────────────────────────────
-  // Start ngrok tunnel if BROWSE_TUNNEL=1 is set.  Uses the dual-listener
-  // pattern: bind a dedicated tunnel listener on an ephemeral port and
-  // point ngrok.forward() at IT, not the local daemon port.
   if (process.env.BROWSE_TUNNEL === '1') {
-    const authtoken = resolveNgrokAuthtoken();
-    if (!authtoken) {
-      console.error('[browse] BROWSE_TUNNEL=1 but no NGROK_AUTHTOKEN found. Set it via env var or ~/.gstack/ngrok.env');
-    } else {
-      let boundTunnel: ReturnType<typeof Bun.serve> | null = null;
-      try {
-        boundTunnel = Bun.serve({
-          port: 0,
-          hostname: '127.0.0.1',
-          fetch: handle.fetchTunnel,
-        });
-        const tunnelPort = boundTunnel.port;
-
-        const ngrok = await import('@ngrok/ngrok');
-        const domain = process.env.NGROK_DOMAIN;
-        const forwardOpts: any = { addr: tunnelPort, authtoken };
-        if (domain) forwardOpts.domain = domain;
-
-        tunnelListener = await ngrok.forward(forwardOpts);
-        tunnelUrl = tunnelListener.url();
-        tunnelServer = boundTunnel;
-        tunnelActive = true;
-
-        console.log(`[browse] Tunnel listener bound on 127.0.0.1:${tunnelPort}, ngrok → ${tunnelUrl}`);
-
-        // Update state file with tunnel URL
-        const stateContent = JSON.parse(fs.readFileSync(config.stateFile, 'utf-8'));
-        stateContent.tunnel = { url: tunnelUrl, domain: domain || null, startedAt: new Date().toISOString() };
-        const tmpState = tmpStatePath();
-        fs.writeFileSync(tmpState, JSON.stringify(stateContent, null, 2), { mode: 0o600 });
-        fs.renameSync(tmpState, config.stateFile);
-      } catch (err: any) {
-        console.error(`[browse] Failed to start tunnel: ${err.message}`);
-        // Same cleanup as /tunnel/start's error path: tear down BOTH
-        // ngrok and the Bun listener so we don't leak an ngrok session
-        // if the error happened after ngrok.forward() resolved.
-        try { if (tunnelListener) await tunnelListener.close(); } catch {}
-        try { if (boundTunnel) boundTunnel.stop(true); } catch {}
-        tunnelListener = null;
-      }
-    }
+    console.warn('[browse] BROWSE_TUNNEL=1 ignored: remote tunneling is disabled in this fork (ngrok removed).');
+    console.warn('[browse] Use Tailscale or SSH port forwarding to expose the browse port to remote agents.');
   } else if (process.env.BROWSE_TUNNEL_LOCAL_ONLY === '1') {
     // Test-only: bind the dual-listener tunnel surface on 127.0.0.1 with NO
     // ngrok forwarding. Lets paid evals exercise the surface==='tunnel' gate

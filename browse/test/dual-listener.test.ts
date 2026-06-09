@@ -40,7 +40,7 @@ describe('Dual-listener surface types', () => {
     expect(SERVER_SRC).toContain("export type Surface = 'local' | 'tunnel'");
   });
 
-  test('tunnelServer state variable exists alongside tunnelActive/tunnelUrl/tunnelListener', () => {
+  test('tunnelServer state variable exists alongside tunnelActive/tunnelUrl', () => {
     // The boolean tunnelActive stays for external consumers (idle check, watchdog, SIGTERM).
     // tunnelServer is the new Bun.serve listener reference.
     expect(SERVER_SRC).toMatch(/let\s+tunnelServer:\s*ReturnType<typeof\s+Bun\.serve>\s*\|\s*null\s*=\s*null/);
@@ -137,17 +137,9 @@ describe('Request handler factory', () => {
   });
 
   test('Tunnel listener bind uses handle.fetchTunnel from buildFetchHandler', () => {
-    // v1.35.0.0: factory returns handle.fetchTunnel; tunnel start sites use it
-    // (BROWSE_TUNNEL=1 startup + BROWSE_TUNNEL_LOCAL_ONLY=1 test path).
-    // The /tunnel/start handler INSIDE the factory still uses makeFetchHandler('tunnel')
-    // because it has the local helper in closure scope.
     const tunnelOccurrences = SERVER_SRC.match(/fetch: handle\.fetchTunnel/g);
     expect(tunnelOccurrences).not.toBeNull();
-    expect(tunnelOccurrences!.length).toBeGreaterThanOrEqual(2);
-    // The factory's internal makeFetchHandler('tunnel') still appears at least
-    // once for the /tunnel/start route's self-reference + the factory's return.
-    const internalOccurrences = SERVER_SRC.match(/makeFetchHandler\('tunnel'\)/g);
-    expect(internalOccurrences).not.toBeNull();
+    expect(tunnelOccurrences!.length).toBeGreaterThanOrEqual(1);
   });
 });
 
@@ -228,75 +220,46 @@ describe('/command tunnel command allowlist', () => {
 });
 
 describe('Tunnel listener lifecycle', () => {
-  test('closeTunnel() helper tears down both ngrok and the tunnel Bun.serve listener', () => {
+  test('closeTunnel() helper tears down the tunnel Bun.serve listener', () => {
     const helperBlock = sliceBetween(
       SERVER_SRC,
       'async function closeTunnel()',
       'tunnelActive = false;'
     );
-    expect(helperBlock).toContain('tunnelListener.close()');
     expect(helperBlock).toContain('tunnelServer.stop');
+    expect(helperBlock).not.toContain('tunnelListener');
   });
 
-  test('/tunnel/start binds the tunnel listener on an ephemeral port', () => {
+  test('/tunnel/start returns disabled when remote tunnels are off', () => {
     const startBlock = sliceBetween(
       SERVER_SRC,
       "url.pathname === '/tunnel/start' && req.method === 'POST'",
-      "url.pathname === '/refs'"
+      "url.pathname === '/sse-session'"
     );
-    expect(startBlock).toContain('Bun.serve');
-    expect(startBlock).toContain('port: 0');
-    expect(startBlock).toContain("makeFetchHandler('tunnel')");
-    expect(startBlock).toContain("addr: tunnelPort");
+    expect(startBlock).toContain('REMOTE_TUNNELS_DISABLED');
+    expect(startBlock).toContain('status: 501');
+    expect(startBlock).not.toContain('@ngrok/ngrok');
   });
 
-  test('/tunnel/start hard-fails on tunnel listener bind error (no local fallback)', () => {
-    const startBlock = sliceBetween(
-      SERVER_SRC,
-      "url.pathname === '/tunnel/start' && req.method === 'POST'",
-      "url.pathname === '/refs'"
-    );
-    // Must return 500 on bind failure, not silently continue
-    expect(startBlock).toContain('Failed to bind tunnel listener');
-    expect(startBlock).toContain('status: 500');
-  });
-
-  test('/tunnel/start probes the cached tunnel via GET /connect, not /health', () => {
-    const startBlock = sliceBetween(
-      SERVER_SRC,
-      "url.pathname === '/tunnel/start' && req.method === 'POST'",
-      "url.pathname === '/refs'"
-    );
-    expect(startBlock).toContain('${tunnelUrl}/connect');
-    expect(startBlock).toContain("method: 'GET'");
-    // The old /health probe must NOT reappear
-    expect(startBlock).not.toContain('${tunnelUrl}/health');
-  });
-
-  test('/tunnel/start tears down tunnel listener when ngrok.forward fails', () => {
-    const startBlock = sliceBetween(
-      SERVER_SRC,
-      "url.pathname === '/tunnel/start' && req.method === 'POST'",
-      "url.pathname === '/refs'"
-    );
-    // boundTunnel.stop(true) must be called on ngrok error
-    expect(startBlock).toContain('boundTunnel.stop(true)');
-    expect(startBlock).toContain('Failed to open ngrok tunnel');
-  });
-
-  test('BROWSE_TUNNEL=1 startup uses dual-listener pattern', () => {
+  test('BROWSE_TUNNEL=1 is ignored when remote tunnels are disabled', () => {
     const startupBlock = sliceBetween(
       SERVER_SRC,
       "process.env.BROWSE_TUNNEL === '1'",
+      'BROWSE_TUNNEL_LOCAL_ONLY'
+    );
+    expect(startupBlock).toContain('ignored');
+    expect(startupBlock).not.toContain('@ngrok/ngrok');
+  });
+
+  test('BROWSE_TUNNEL_LOCAL_ONLY startup uses dual-listener pattern', () => {
+    const startupBlock = sliceBetween(
+      SERVER_SRC,
+      "process.env.BROWSE_TUNNEL_LOCAL_ONLY === '1'",
       'start().catch'
     );
     expect(startupBlock).toContain('Bun.serve');
     expect(startupBlock).toContain('port: 0');
-    // v1.35.0.0: start() refactored to use handle.fetchTunnel from the factory.
     expect(startupBlock).toContain('handle.fetchTunnel');
-    expect(startupBlock).toContain('addr: tunnelPort');
-    // Must NOT forward ngrok at the local port
-    expect(startupBlock).not.toContain('addr: port,');
   });
 });
 
